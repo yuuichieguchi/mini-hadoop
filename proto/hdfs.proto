@@ -1,0 +1,131 @@
+syntax = "proto3";
+
+package hdfs;
+
+// NameNode service for metadata operations
+service NameNodeService {
+  rpc CreateFile(CreateFileRequest) returns (CreateFileResponse);
+  rpc GetFileInfo(GetFileInfoRequest) returns (GetFileInfoResponse);
+  rpc ListDirectory(ListDirectoryRequest) returns (ListDirectoryResponse);
+  rpc DeleteFile(DeleteFileRequest) returns (DeleteFileResponse);
+  rpc GetBlockLocations(GetBlockLocationsRequest) returns (GetBlockLocationsResponse);
+  rpc ReportBlocks(ReportBlocksRequest) returns (ReportBlocksResponse);
+  rpc DataNodeHeartbeat(DataNodeHeartbeatRequest) returns (DataNodeHeartbeatResponse);
+}
+
+// DataNode service for block I/O
+service DataNodeService {
+  rpc ReadBlock(ReadBlockRequest) returns (stream ReadBlockResponse);
+  rpc WriteBlock(stream WriteBlockRequest) returns (WriteBlockResponse);
+}
+
+// --- NameNode Messages ---
+
+message CreateFileRequest {
+  string path = 1;
+  uint32 replication_factor = 2;
+  uint64 block_size = 3;
+}
+
+message CreateFileResponse {
+  bool success = 1;
+  repeated BlockPlacement placements = 2;
+}
+
+message BlockPlacement {
+  string block_id = 1;
+  repeated string datanode_addresses = 2;
+}
+
+message GetFileInfoRequest {
+  string path = 1;
+}
+
+message GetFileInfoResponse {
+  string path = 1;
+  uint64 size = 2;
+  uint32 replication_factor = 3;
+  repeated string block_ids = 4;
+}
+
+message ListDirectoryRequest {
+  string path = 1;
+}
+
+message ListDirectoryResponse {
+  repeated FileEntry entries = 1;
+}
+
+message FileEntry {
+  string name = 1;
+  bool is_directory = 2;
+  uint64 size = 3;
+}
+
+message DeleteFileRequest {
+  string path = 1;
+}
+
+message DeleteFileResponse {
+  bool success = 1;
+}
+
+message GetBlockLocationsRequest {
+  repeated string block_ids = 1;
+}
+
+message GetBlockLocationsResponse {
+  repeated BlockLocation locations = 1;
+}
+
+message BlockLocation {
+  string block_id = 1;
+  repeated string datanode_addresses = 2;
+}
+
+message ReportBlocksRequest {
+  string datanode_id = 1;
+  repeated string block_ids = 2;
+}
+
+message ReportBlocksResponse {
+  repeated string blocks_to_delete = 1;
+  repeated ReplicateCommand blocks_to_replicate = 2;
+}
+
+message ReplicateCommand {
+  string block_id = 1;
+  string target_datanode = 2;
+}
+
+message DataNodeHeartbeatRequest {
+  string datanode_id = 1;
+  string address = 2;
+  uint64 available_space = 3;
+}
+
+message DataNodeHeartbeatResponse {
+  bool ok = 1;
+}
+
+// --- DataNode Messages ---
+
+message ReadBlockRequest {
+  string block_id = 1;
+  uint64 offset = 2;
+  uint64 length = 3;
+}
+
+message ReadBlockResponse {
+  bytes data = 1;
+}
+
+message WriteBlockRequest {
+  string block_id = 1;
+  bytes data = 2;
+}
+
+message WriteBlockResponse {
+  bool success = 1;
+  uint64 bytes_written = 2;
+}
