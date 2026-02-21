@@ -1,1 +1,3 @@
-// NameNode - to be implemented in Step 3
+pub mod metadata;
+pub mod service;
+pub mod state;

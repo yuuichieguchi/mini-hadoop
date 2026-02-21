@@ -23,6 +23,9 @@ pub enum MiniHadoopError {
     #[error("Not found: {0}")]
     NotFound(String),
 
+    #[error("Already exists: {0}")]
+    AlreadyExists(String),
+
     #[error("Timeout: {0}")]
     Timeout(String),
 
