@@ -95,9 +95,19 @@ impl WorkerId {
     pub fn new() -> Self {
         Self(Uuid::new_v4().to_string())
     }
+}
 
-    pub fn from_str(s: &str) -> Self {
-        Self(s.to_string())
+impl Default for WorkerId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::str::FromStr for WorkerId {
+    type Err = std::convert::Infallible;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        Ok(Self(s.to_string()))
     }
 }
 
@@ -149,7 +159,7 @@ mod tests {
 
     #[test]
     fn test_worker_id_from_str() {
-        let id = WorkerId::from_str("worker-1");
+        let id: WorkerId = "worker-1".parse().unwrap();
         assert_eq!(id.0, "worker-1");
         assert_eq!(id.to_string(), "worker-1");
     }

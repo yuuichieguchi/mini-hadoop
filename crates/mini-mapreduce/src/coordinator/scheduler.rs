@@ -35,7 +35,7 @@ impl Scheduler {
 
     pub fn submit_job(
         &self,
-        input_files: Vec<String>,
+        input_files: Vec<(String, u64)>,
         output_dir: String,
         num_reduce: u32,
         mapper_id: String,
@@ -46,20 +46,24 @@ impl Scheduler {
             .create_job(&job_id, num_reduce, &output_dir, &mapper_id, &reducer_id);
         self.state.update_job_status(&job_id, JobStatus::MapPhase);
 
-        for file in &input_files {
-            let file_len = std::fs::metadata(file).map(|m| m.len()).unwrap_or(0);
-            self.state.create_map_task(&job_id, file, 0, file_len);
+        for (file, file_len) in &input_files {
+            self.state.create_map_task(&job_id, file, 0, *file_len);
         }
 
         job_id
     }
 
     pub fn assign_task(&self, worker_id: &str) -> TaskAssignment {
-        // Try to assign a map task first
-        if let Some(task_id) = self.state.get_idle_task(TaskType::Map) {
-            self.state.assign_task(&task_id, worker_id);
-            let task = self.state.get_task(&task_id).unwrap();
-            let job = self.state.get_job(&task.job_id).unwrap();
+        // Try to assign a map task first (atomic claim)
+        if let Some(task_id) = self.state.claim_idle_task(TaskType::Map, worker_id) {
+            let task = match self.state.get_task(&task_id) {
+                Some(t) => t,
+                None => return TaskAssignment::None,
+            };
+            let job = match self.state.get_job(&task.job_id) {
+                Some(j) => j,
+                None => return TaskAssignment::None,
+            };
             return TaskAssignment::Map {
                 task_id: task.task_id,
                 job_id: task.job_id,
@@ -81,29 +85,40 @@ impl Scheduler {
 
         for job_id in job_ids {
             if self.state.all_maps_completed(&job_id) {
-                self.state
-                    .update_job_status(&job_id, JobStatus::ReducePhase);
+                if !self.state.transition_job_status(
+                    &job_id,
+                    JobStatus::MapPhase,
+                    JobStatus::ReducePhase,
+                ) {
+                    continue;
+                }
                 self.state.create_reduce_tasks(&job_id);
 
                 // Set intermediate files on reduce tasks
                 let map_outputs = self.state.get_map_output_files(&job_id);
-                let job_refreshed = self.state.get_job(&job_id).unwrap();
-                for (i, reduce_tid) in job_refreshed.reduce_tasks.iter().enumerate() {
-                    let reduce_inputs: Vec<String> = map_outputs
-                        .iter()
-                        .filter_map(|files| files.get(i).cloned())
-                        .collect();
-                    self.state
-                        .set_task_intermediate_files(reduce_tid, reduce_inputs);
+                if let Some(job_refreshed) = self.state.get_job(&job_id) {
+                    for (i, reduce_tid) in job_refreshed.reduce_tasks.iter().enumerate() {
+                        let reduce_inputs: Vec<String> = map_outputs
+                            .iter()
+                            .filter_map(|files| files.get(i).cloned())
+                            .collect();
+                        self.state
+                            .set_task_intermediate_files(reduce_tid, reduce_inputs);
+                    }
                 }
             }
         }
 
-        // Try to assign a reduce task
-        if let Some(task_id) = self.state.get_idle_task(TaskType::Reduce) {
-            self.state.assign_task(&task_id, worker_id);
-            let task = self.state.get_task(&task_id).unwrap();
-            let job = self.state.get_job(&task.job_id).unwrap();
+        // Try to assign a reduce task (atomic claim)
+        if let Some(task_id) = self.state.claim_idle_task(TaskType::Reduce, worker_id) {
+            let task = match self.state.get_task(&task_id) {
+                Some(t) => t,
+                None => return TaskAssignment::None,
+            };
+            let job = match self.state.get_job(&task.job_id) {
+                Some(j) => j,
+                None => return TaskAssignment::None,
+            };
             return TaskAssignment::Reduce {
                 task_id: task.task_id,
                 job_id: task.job_id,
@@ -120,8 +135,7 @@ impl Scheduler {
         self.state.complete_task(task_id, output_files);
 
         if let Some(task) = self.state.get_task(task_id) {
-            if task.task_type == TaskType::Reduce
-                && self.state.all_reduces_completed(&task.job_id)
+            if task.task_type == TaskType::Reduce && self.state.all_reduces_completed(&task.job_id)
             {
                 self.state
                     .update_job_status(&task.job_id, JobStatus::Completed);
@@ -175,8 +189,9 @@ mod tests {
         let input = dir.path().join("input.txt");
         fs::write(&input, "hello world\n").unwrap();
 
+        let file_len = fs::metadata(&input).unwrap().len();
         let job_id = scheduler.submit_job(
-            vec![input.to_str().unwrap().to_string()],
+            vec![(input.to_str().unwrap().to_string(), file_len)],
             "/output".to_string(),
             2,
             "mapper".to_string(),
@@ -195,8 +210,9 @@ mod tests {
         let input = dir.path().join("input.txt");
         fs::write(&input, "hello\n").unwrap();
 
+        let file_len = fs::metadata(&input).unwrap().len();
         scheduler.submit_job(
-            vec![input.to_str().unwrap().to_string()],
+            vec![(input.to_str().unwrap().to_string(), file_len)],
             "/output".to_string(),
             1,
             "mapper".to_string(),
@@ -230,8 +246,9 @@ mod tests {
         let input = dir.path().join("input.txt");
         fs::write(&input, "hello\n").unwrap();
 
+        let file_len = fs::metadata(&input).unwrap().len();
         let job_id = scheduler.submit_job(
-            vec![input.to_str().unwrap().to_string()],
+            vec![(input.to_str().unwrap().to_string(), file_len)],
             "/output".to_string(),
             2,
             "mapper".to_string(),
@@ -268,8 +285,9 @@ mod tests {
         let input = dir.path().join("input.txt");
         fs::write(&input, "hello\n").unwrap();
 
+        let file_len = fs::metadata(&input).unwrap().len();
         let job_id = scheduler.submit_job(
-            vec![input.to_str().unwrap().to_string()],
+            vec![(input.to_str().unwrap().to_string(), file_len)],
             "/output".to_string(),
             1,
             "mapper".to_string(),
@@ -305,8 +323,9 @@ mod tests {
         let input = dir.path().join("input.txt");
         fs::write(&input, "hello\n").unwrap();
 
+        let file_len = fs::metadata(&input).unwrap().len();
         scheduler.submit_job(
-            vec![input.to_str().unwrap().to_string()],
+            vec![(input.to_str().unwrap().to_string(), file_len)],
             "/output".to_string(),
             1,
             "mapper".to_string(),
@@ -335,8 +354,9 @@ mod tests {
         let input = dir.path().join("input.txt");
         fs::write(&input, "hello\n").unwrap();
 
+        let file_len = fs::metadata(&input).unwrap().len();
         scheduler.submit_job(
-            vec![input.to_str().unwrap().to_string()],
+            vec![(input.to_str().unwrap().to_string(), file_len)],
             "/output".to_string(),
             1,
             "mapper".to_string(),
@@ -352,8 +372,7 @@ mod tests {
 
         // Make w1 stale
         scheduler.state.workers.alter("w1", |_, mut info| {
-            info.last_heartbeat =
-                std::time::Instant::now() - std::time::Duration::from_secs(20);
+            info.last_heartbeat = std::time::Instant::now() - std::time::Duration::from_secs(20);
             info
         });
 
@@ -363,5 +382,30 @@ mod tests {
         let task = scheduler.state.get_task(&task_id).unwrap();
         assert_eq!(task.status, TaskStatus::Idle);
         assert!(task.assigned_worker.is_none());
+    }
+
+    // ==================== C-2 Regression Test ====================
+    // Verify assign_task does not panic when no tasks exist (empty state).
+    // The current code has .unwrap() calls on get_task/get_job that could
+    // panic if ever reached with invalid state. This test guards against
+    // regressions where assign_task might panic instead of returning None.
+
+    #[test]
+    fn test_assign_task_does_not_panic_on_missing_task() {
+        // Given: A scheduler with completely empty state (no jobs, no tasks)
+        let state = Arc::new(CoordinatorState::new());
+        let scheduler = Scheduler::new(state);
+
+        // When: assign_task is called with a worker id
+        // Then: It should return TaskAssignment::None without panicking
+        match scheduler.assign_task("w1") {
+            TaskAssignment::None => {} // expected
+            TaskAssignment::Map { .. } => {
+                panic!("Expected TaskAssignment::None, got Map")
+            }
+            TaskAssignment::Reduce { .. } => {
+                panic!("Expected TaskAssignment::None, got Reduce")
+            }
+        }
     }
 }

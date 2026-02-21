@@ -94,7 +94,8 @@ mod tests {
 
         // Verify output
         let output = io::read_output(&output_path).unwrap();
-        let mut counts: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        let mut counts: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
         for (k, v) in &output {
             counts.insert(
                 String::from_utf8_lossy(k).to_string(),
