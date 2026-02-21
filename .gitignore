@@ -1,3 +1,20 @@
+# Build artifacts
 /target
 **/*.rs.bk
-Cargo.lock
+
+# CLI output
+output/
+
+# OS files
+.DS_Store
+
+# IDE
+.vscode/
+.idea/
+*.iml
+
+# Claude Code
+.claude/
+
+# Git worktrees
+.worktrees/
