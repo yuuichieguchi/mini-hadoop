@@ -51,6 +51,12 @@ pub struct CoordinatorState {
     pub tasks: DashMap<String, TaskInfo>,
 }
 
+impl Default for CoordinatorState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl CoordinatorState {
     pub fn new() -> Self {
         Self {
@@ -130,6 +136,18 @@ impl CoordinatorState {
         }
     }
 
+    /// Compare-and-swap job status transition. Returns true only if current status matches `expected`.
+    /// This prevents duplicate transitions when multiple threads race to transition the same job.
+    pub fn transition_job_status(&self, job_id: &str, expected: JobStatus, new: JobStatus) -> bool {
+        if let Some(mut job) = self.jobs.get_mut(job_id) {
+            if job.status == expected {
+                job.status = new;
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn create_map_task(
         &self,
         job_id: &str,
@@ -193,6 +211,21 @@ impl CoordinatorState {
         }
 
         task_ids
+    }
+
+    /// Atomically find an idle task of the given type and assign it to the worker.
+    /// Uses DashMap::iter_mut() to hold the entry lock during the find+assign operation,
+    /// eliminating the TOCTOU race between get_idle_task() and assign_task().
+    pub fn claim_idle_task(&self, task_type: TaskType, worker_id: &str) -> Option<String> {
+        for mut entry in self.tasks.iter_mut() {
+            let task = entry.value_mut();
+            if task.task_type == task_type && task.status == TaskStatus::Idle {
+                task.status = TaskStatus::InProgress;
+                task.assigned_worker = Some(worker_id.to_string());
+                return Some(task.task_id.clone());
+            }
+        }
+        None
     }
 
     pub fn get_idle_task(&self, task_type: TaskType) -> Option<String> {
@@ -281,11 +314,7 @@ impl CoordinatorState {
         };
         job.map_tasks
             .iter()
-            .filter_map(|tid| {
-                self.tasks
-                    .get(tid)
-                    .map(|t| t.intermediate_files.clone())
-            })
+            .filter_map(|tid| self.tasks.get(tid).map(|t| t.intermediate_files.clone()))
             .collect()
     }
 
@@ -299,6 +328,7 @@ impl CoordinatorState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[test]
     fn test_register_and_remove_worker() {
@@ -504,5 +534,139 @@ mod tests {
 
         let files = state.get_map_output_files("job1");
         assert_eq!(files.len(), 2);
+    }
+
+    // ==================== C-1 + C-2 Bug Fix Tests ====================
+    // Tests for the atomic claim_idle_task method that does not exist yet.
+    // These tests MUST fail to compile (Red phase) until claim_idle_task
+    // is implemented on CoordinatorState.
+
+    #[test]
+    fn test_claim_idle_task_basic() {
+        // Given: A job with one idle map task
+        let state = CoordinatorState::new();
+        state.create_job("job1", 1, "/output", "mapper", "reducer");
+        let task_id = state.create_map_task("job1", "input.txt", 0, 100);
+
+        // When: claim_idle_task is called for Map tasks by worker "w1"
+        let claimed = state.claim_idle_task(TaskType::Map, "w1");
+
+        // Then: It returns Some(task_id) and the task is InProgress with assigned_worker="w1"
+        assert_eq!(claimed, Some(task_id.clone()));
+
+        let task = state.get_task(&task_id).unwrap();
+        assert_eq!(task.status, TaskStatus::InProgress);
+        assert_eq!(task.assigned_worker.as_deref(), Some("w1"));
+    }
+
+    #[test]
+    fn test_claim_idle_task_returns_none_when_no_idle() {
+        // Given: No tasks exist at all
+        let state = CoordinatorState::new();
+
+        // When: claim_idle_task is called
+        let claimed = state.claim_idle_task(TaskType::Map, "w1");
+
+        // Then: It returns None
+        assert_eq!(claimed, None);
+    }
+
+    // ==================== H-1 Bug Fix Tests ====================
+    // Tests for CAS-based transition_job_status that prevents duplicate
+    // reduce task creation when multiple threads race on Map→Reduce transition.
+
+    #[test]
+    fn test_transition_job_status_succeeds() {
+        let state = CoordinatorState::new();
+        state.create_job("job1", 2, "/output", "mapper", "reducer");
+        state.update_job_status("job1", JobStatus::MapPhase);
+
+        // CAS: MapPhase -> ReducePhase should succeed
+        assert!(state.transition_job_status("job1", JobStatus::MapPhase, JobStatus::ReducePhase));
+        assert_eq!(state.get_job_status("job1"), Some(JobStatus::ReducePhase));
+    }
+
+    #[test]
+    fn test_transition_job_status_fails_wrong_expected() {
+        let state = CoordinatorState::new();
+        state.create_job("job1", 2, "/output", "mapper", "reducer");
+        state.update_job_status("job1", JobStatus::MapPhase);
+
+        // CAS: Pending -> ReducePhase should fail (actual is MapPhase)
+        assert!(!state.transition_job_status("job1", JobStatus::Pending, JobStatus::ReducePhase));
+        assert_eq!(state.get_job_status("job1"), Some(JobStatus::MapPhase));
+    }
+
+    #[test]
+    fn test_concurrent_map_reduce_transition_no_duplicates() {
+        use std::thread;
+
+        let state = Arc::new(CoordinatorState::new());
+        state.create_job("job1", 3, "/output", "mapper", "reducer");
+        state.update_job_status("job1", JobStatus::MapPhase);
+
+        // Spawn 2 threads that both try CAS transition + create reduce tasks
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                let s = Arc::clone(&state);
+                thread::spawn(move || {
+                    if s.transition_job_status("job1", JobStatus::MapPhase, JobStatus::ReducePhase)
+                    {
+                        s.create_reduce_tasks("job1");
+                        true
+                    } else {
+                        false
+                    }
+                })
+            })
+            .collect();
+
+        let results: Vec<bool> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let success_count = results.iter().filter(|&&r| r).count();
+
+        // Exactly 1 thread should succeed
+        assert_eq!(success_count, 1, "Exactly one thread should win the CAS");
+
+        // Reduce tasks should be created exactly num_reduce times (3)
+        let job = state.get_job("job1").unwrap();
+        assert_eq!(
+            job.reduce_tasks.len(),
+            3,
+            "Should have exactly 3 reduce tasks, not duplicates"
+        );
+    }
+
+    #[test]
+    fn test_coordinator_state_default() {
+        let state = CoordinatorState::default();
+        assert!(state.workers.is_empty());
+        assert!(state.jobs.is_empty());
+        assert!(state.tasks.is_empty());
+    }
+
+    #[test]
+    fn test_claim_idle_task_concurrent_no_double_assign() {
+        // Given: A job with exactly one idle map task
+        let state = Arc::new(CoordinatorState::new());
+        state.create_job("job1", 1, "/output", "mapper", "reducer");
+        let _task_id = state.create_map_task("job1", "input.txt", 0, 100);
+
+        // When: Two threads race to claim the same task
+        let state1 = Arc::clone(&state);
+        let state2 = Arc::clone(&state);
+
+        let handle1 = std::thread::spawn(move || state1.claim_idle_task(TaskType::Map, "w1"));
+        let handle2 = std::thread::spawn(move || state2.claim_idle_task(TaskType::Map, "w2"));
+
+        let result1 = handle1.join().unwrap();
+        let result2 = handle2.join().unwrap();
+
+        // Then: Exactly one thread succeeds (Some) and the other fails (None)
+        let results: Vec<Option<String>> = vec![result1, result2];
+        let some_count = results.iter().filter(|r| r.is_some()).count();
+        let none_count = results.iter().filter(|r| r.is_none()).count();
+
+        assert_eq!(some_count, 1, "Exactly one thread should claim the task");
+        assert_eq!(none_count, 1, "Exactly one thread should get None");
     }
 }

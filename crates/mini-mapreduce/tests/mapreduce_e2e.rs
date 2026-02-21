@@ -65,10 +65,7 @@ fn run_worker(
                 PathBuf::from(&output_dir).join(format!("output-{}.txt", reduce_index));
             executor::execute_reduce(reducer, &paths, &output_path).unwrap();
 
-            scheduler.complete_task(
-                &task_id,
-                vec![output_path.to_str().unwrap().to_string()],
-            );
+            scheduler.complete_task(&task_id, vec![output_path.to_str().unwrap().to_string()]);
             true
         }
         TaskAssignment::None => false,
@@ -86,8 +83,9 @@ fn test_e2e_word_count_single_file() {
     let output_dir = dir.path().join("output");
     std::fs::create_dir(&output_dir).unwrap();
 
+    let file_len = std::fs::metadata(&input).unwrap().len();
     let job_id = scheduler.submit_job(
-        vec![input.to_str().unwrap().to_string()],
+        vec![(input.to_str().unwrap().to_string(), file_len)],
         output_dir.to_str().unwrap().to_string(),
         1,
         "wc_mapper".to_string(),
@@ -140,10 +138,12 @@ fn test_e2e_word_count_multiple_files_multiple_workers() {
     let output_dir = dir.path().join("output");
     std::fs::create_dir(&output_dir).unwrap();
 
+    let len1 = std::fs::metadata(&input1).unwrap().len();
+    let len2 = std::fs::metadata(&input2).unwrap().len();
     let job_id = scheduler.submit_job(
         vec![
-            input1.to_str().unwrap().to_string(),
-            input2.to_str().unwrap().to_string(),
+            (input1.to_str().unwrap().to_string(), len1),
+            (input2.to_str().unwrap().to_string(), len2),
         ],
         output_dir.to_str().unwrap().to_string(),
         2,
@@ -206,10 +206,12 @@ fn test_e2e_fault_tolerance() {
     let output_dir = dir.path().join("output");
     std::fs::create_dir(&output_dir).unwrap();
 
+    let len1 = std::fs::metadata(&input1).unwrap().len();
+    let len2 = std::fs::metadata(&input2).unwrap().len();
     let job_id = scheduler.submit_job(
         vec![
-            input1.to_str().unwrap().to_string(),
-            input2.to_str().unwrap().to_string(),
+            (input1.to_str().unwrap().to_string(), len1),
+            (input2.to_str().unwrap().to_string(), len2),
         ],
         output_dir.to_str().unwrap().to_string(),
         1,

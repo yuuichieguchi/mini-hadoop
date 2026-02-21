@@ -15,7 +15,7 @@ pub fn shuffle_write(
     let mut partitions: Vec<Vec<KeyValue>> = (0..num_reduce).map(|_| Vec::new()).collect();
 
     for kv in map_output {
-        let p = hash_partition(&kv.key, num_reduce) as usize;
+        let p = hash_partition(&kv.key, num_reduce)? as usize;
         partitions[p].push(kv.clone());
     }
 

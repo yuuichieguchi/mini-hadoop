@@ -29,6 +29,7 @@ bincode = "1"
 
 # Concurrency
 dashmap = "6"
+tokio-util = { version = "0.7", features = ["rt"] }
 
 # CLI
 clap = { version = "4", features = ["derive"] }

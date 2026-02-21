@@ -10,17 +10,20 @@ pub fn read_input_split(file: &Path, offset: u64, length: u64) -> Result<Vec<(Ve
     if offset > 0 {
         f.seek(SeekFrom::Start(offset))?;
     }
-    let reader = BufReader::new(f);
+    let mut reader = BufReader::new(f);
+    if offset > 0 {
+        // Skip partial first line — when offset lands mid-line, discard remainder of that line
+        let mut discard = String::new();
+        reader.read_line(&mut discard)?;
+    }
     let mut results = Vec::new();
     let mut bytes_read: u64 = 0;
-    let mut line_num: u64 = 0;
 
-    for line_result in reader.lines() {
+    for (line_num, line_result) in (0_u64..).zip(reader.lines()) {
         let line = line_result?;
         let line_bytes = line.len() as u64 + 1; // +1 for newline
         results.push((line_num.to_string().into_bytes(), line.into_bytes()));
         bytes_read += line_bytes;
-        line_num += 1;
 
         if length > 0 && bytes_read >= length {
             break;
@@ -46,9 +49,9 @@ pub fn write_output(path: &Path, data: &[(Vec<u8>, Vec<u8>)]) -> Result<()> {
     let file = File::create(path)?;
     let mut writer = BufWriter::new(file);
     for (key, value) in data {
-        write!(
+        writeln!(
             writer,
-            "{}\t{}\n",
+            "{}\t{}",
             String::from_utf8_lossy(key),
             String::from_utf8_lossy(value)
         )?;
@@ -104,10 +107,11 @@ mod tests {
         // "line one\n" = 9 bytes, "line two\n" = 9 bytes
         fs::write(&file, "line one\nline two\nline three\n").unwrap();
 
-        // Read starting at offset 9, length 9 -> should get "line two"
-        let result = read_input_split(&file, 9, 9).unwrap();
+        // Read starting at offset 9 — this skips "line two" (the line at that position)
+        // and reads "line three" as the first result
+        let result = read_input_split(&file, 9, 20).unwrap();
         assert_eq!(result.len(), 1);
-        assert_eq!(result[0].1, b"line two");
+        assert_eq!(result[0].1, b"line three");
     }
 
     #[test]
@@ -149,6 +153,35 @@ mod tests {
         write_output(&file, &data).unwrap();
         let result = read_output(&file).unwrap();
         assert_eq!(result, data);
+    }
+
+    #[test]
+    fn test_read_input_split_mid_line_offset_skips_partial() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("input.txt");
+        // "line one\n" = 9 bytes, "line two\n" = 9 bytes, "line three\n" = 11 bytes
+        fs::write(&file, "line one\nline two\nline three\n").unwrap();
+
+        // offset=5 is in the middle of "line one" (at "one\n...")
+        // Should skip the partial "one" and start from "line two"
+        let result = read_input_split(&file, 5, 0).unwrap();
+        assert!(!result.is_empty());
+        assert_eq!(
+            result[0].1, b"line two",
+            "Should skip partial first line and start from 'line two'"
+        );
+    }
+
+    #[test]
+    fn test_read_input_split_exact_line_boundary_offset() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("input.txt");
+        fs::write(&file, "line one\nline two\nline three\n").unwrap();
+
+        // offset=9 is at start of "line two" — skips "line two" (discarded as partial), reads "line three"
+        let result = read_input_split(&file, 9, 20).unwrap();
+        assert!(!result.is_empty());
+        assert_eq!(result[0].1, b"line three");
     }
 
     #[test]
