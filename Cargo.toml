@@ -29,6 +29,7 @@ bincode = "1"
 
 # Concurrency
 dashmap = "6"
+tokio-stream = { version = "0.1", features = ["net"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 
 # CLI
